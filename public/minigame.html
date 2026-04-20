@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>The Felt Room — Card Climber</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div class="topbar">
+  <a href="/lobby.html" class="topbar-logo">♠ THE FELT ROOM</a>
+  <span class="topbar-user" id="tb-user"></span>
+  <span class="topbar-chips" id="tb-chips">$0</span>
+  <div class="topbar-actions">
+    <a href="/lobby.html" class="btn btn-outline btn-sm">← Lobby</a>
+  </div>
+</div>
+
+<div class="minigame-page">
+  <h2 style="color:var(--gold);letter-spacing:3px;margin-bottom:4px;">CARD CLIMBER</h2>
+  <p style="color:var(--text-dim);font-size:13px;margin-bottom:24px;">
+    Guess higher or lower. 5 correct in a row = 2× your bet. Each extra correct adds +0.5×.
+    One wrong = lose everything. Equal cards count as wrong.
+  </p>
+
+  <!-- Bet setup -->
+  <div id="setup-area">
+    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:16px;">
+      <input type="number" id="bet-input" class="bet-input" style="width:140px;" placeholder="Bet (max $1,000)" min="1" max="1000">
+      <div class="chips-quick">
+        <div class="chip chip-25"  onclick="addChip(25)">$25</div>
+        <div class="chip chip-100" onclick="addChip(100)">$100</div>
+        <div class="chip chip-500" onclick="addChip(500)">$500</div>
+      </div>
+    </div>
+    <button class="btn btn-gold" onclick="startGame()">Start Game</button>
+    <div id="setup-error" style="color:#e74c3c;font-size:13px;margin-top:8px;"></div>
+    <div id="broke-msg" style="display:none;color:var(--gold);font-size:13px;margin-top:8px;">
+      ☆ You're broke! Emergency stake: 1 free $100 bet per day available.
+    </div>
+  </div>
+
+  <!-- Game area -->
+  <div id="game-area" style="display:none;">
+    <div class="minigame-card-area">
+      <div style="color:var(--text-dim);font-size:11px;text-transform:uppercase;letter-spacing:2px;margin-bottom:12px;">Current Card</div>
+      <div class="minigame-current-card" id="current-card-display"></div>
+      <div class="minigame-streak" id="streak-display">Streak: 0</div>
+      <div class="minigame-multiplier" id="multiplier-display"></div>
+      <div id="result-flash" style="font-size:20px;margin:8px 0;min-height:28px;"></div>
+      <div class="minigame-actions">
+        <button class="btn btn-gold" style="font-size:18px;padding:14px 32px;" onclick="guess('higher')">▲ Higher</button>
+        <button class="btn btn-red"  style="font-size:18px;padding:14px 32px;" onclick="guess('lower')">▼ Lower</button>
+      </div>
+      <div style="margin-top:16px;">
+        <button class="btn btn-outline" id="cashout-btn" onclick="cashOut()" disabled>Cash Out</button>
+        <div style="color:var(--text-dim);font-size:12px;margin-top:6px;" id="cashout-hint">Cash out available after 5 correct</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Result area -->
+  <div id="result-area" style="display:none;">
+    <div class="minigame-result" id="final-result"></div>
+    <div style="margin-top:16px;text-align:center;">
+      <button class="btn btn-gold" onclick="reset()">Play Again</button>
+      <a href="/lobby.html" class="btn btn-outline" style="margin-left:10px;">Back to Lobby</a>
+    </div>
+  </div>
+</div>
+
+<script>
+const SUITS = { hearts: '♥', diamonds: '♦', clubs: '♣', spades: '♠' };
+const RED = ['hearts', 'diamonds'];
+
+let currentGameId = null;
+let currentBet = 0;
+let balance = 0;
+
+async function init() {
+  const res = await fetch('/auth/me');
+  const data = await res.json();
+  if (!data.loggedIn) { window.location.href = '/'; return; }
+  balance = data.chips;
+  document.getElementById('tb-user').textContent = data.username;
+  document.getElementById('tb-chips').textContent = '$' + data.chips.toLocaleString();
+  if (data.chips === 0) document.getElementById('broke-msg').style.display = 'block';
+}
+
+function addChip(amount) {
+  const input = document.getElementById('bet-input');
+  input.value = Math.min(1000, (parseInt(input.value) || 0) + amount);
+}
+
+async function startGame() {
+  const bet = parseInt(document.getElementById('bet-input').value) || (balance === 0 ? 100 : 0);
+  if (!bet || bet <= 0) { document.getElementById('setup-error').textContent = 'Enter a bet amount'; return; }
+  if (bet > 1000) { document.getElementById('setup-error').textContent = 'Max bet is $1,000'; return; }
+  document.getElementById('setup-error').textContent = '';
+
+  const res = await fetch('/api/minigame/start', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ bet }),
+  });
+  const data = await res.json();
+  if (data.error) { document.getElementById('setup-error').textContent = data.error; return; }
+
+  currentGameId = data.gameId;
+  currentBet = bet;
+  balance = data.balance;
+  document.getElementById('tb-chips').textContent = '$' + balance.toLocaleString();
+
+  document.getElementById('setup-area').style.display = 'none';
+  document.getElementById('result-area').style.display = 'none';
+  document.getElementById('game-area').style.display = 'block';
+  document.getElementById('streak-display').textContent = 'Streak: 0';
+  document.getElementById('multiplier-display').textContent = '';
+  document.getElementById('result-flash').textContent = '';
+  document.getElementById('cashout-btn').disabled = true;
+
+  renderCard('current-card-display', data.currentCard);
+}
+
+async function guess(direction) {
+  if (!currentGameId) return;
+  document.querySelectorAll('.minigame-actions .btn').forEach(b => b.disabled = true);
+
+  const res = await fetch('/api/minigame/guess', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ gameId: currentGameId, direction }),
+  });
+  const data = await res.json();
+  if (data.error) { alert(data.error); return; }
+
+  const flash = document.getElementById('result-flash');
+  flash.textContent = data.correct ? '✓ Correct!' : '✗ Wrong!';
+  flash.style.color = data.correct ? '#2ecc71' : '#e74c3c';
+
+  document.getElementById('streak-display').textContent = `Streak: ${data.streak}`;
+
+  if (data.correct && !data.gameOver) {
+    renderCard('current-card-display', data.nextCard);
+    if (data.multiplier > 0) {
+      document.getElementById('multiplier-display').textContent = `${data.multiplier.toFixed(1)}× = $${Math.floor(currentBet * data.multiplier).toLocaleString()}`;
+    }
+    if (data.canCashOut) {
+      document.getElementById('cashout-btn').disabled = false;
+      document.getElementById('cashout-hint').textContent = `Cash out for $${Math.floor(currentBet * data.multiplier).toLocaleString()}`;
+    }
+    setTimeout(() => {
+      document.querySelectorAll('.minigame-actions .btn').forEach(b => b.disabled = false);
+      flash.textContent = '';
+    }, 600);
+  } else {
+    // Game over
+    currentGameId = null;
+    setTimeout(() => showResult(data), 800);
+  }
+}
+
+async function cashOut() {
+  if (!currentGameId) return;
+  const res = await fetch('/api/minigame/cashout', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ gameId: currentGameId }),
+  });
+  const data = await res.json();
+  if (data.error) { alert(data.error); return; }
+  currentGameId = null;
+  balance = data.balance;
+  showResult({ correct: true, gameOver: true, payout: data.payout, streak: data.streak, deckEmpty: false, cashOut: true, balance: data.balance });
+}
+
+function showResult(data) {
+  document.getElementById('game-area').style.display = 'none';
+  document.getElementById('result-area').style.display = 'block';
+  const el = document.getElementById('final-result');
+
+  if (data.cashOut) {
+    el.className = 'minigame-result win';
+    el.innerHTML = `🎉 Cashed out! Won <strong>$${data.payout.toLocaleString()}</strong> on a ${data.streak}-card streak!<br><small>New balance: $${data.balance.toLocaleString()}</small>`;
+    balance = data.balance;
+  } else if (data.payout > 0) {
+    el.className = 'minigame-result win';
+    el.innerHTML = `🎉 You win! +$${data.payout.toLocaleString()} (${data.streak}-card streak, ${(1 + 0.5*(data.streak-4)).toFixed(1)}×)<br><small>New balance: $${data.balance.toLocaleString()}</small>`;
+    balance = data.balance;
+  } else {
+    el.className = 'minigame-result lose';
+    el.innerHTML = `💸 Lost $${currentBet.toLocaleString()} on a ${data.streak}-card streak.<br><small>New balance: $${data.balance.toLocaleString()}</small>`;
+    balance = data.balance;
+  }
+  document.getElementById('tb-chips').textContent = '$' + balance.toLocaleString();
+}
+
+function renderCard(containerId, card) {
+  const el = document.getElementById(containerId);
+  const isRed = RED.includes(card.suit);
+  const label = card.value === 14 ? 'A' : card.value === 13 ? 'K' : card.value === 12 ? 'Q' : card.value === 11 ? 'J' : card.value;
+  el.innerHTML = `<div class="card-face ${isRed ? 'red' : 'black'}" style="width:90px;height:126px;font-size:28px;">
+    <div class="card-rank-corner" style="font-size:16px;">${label}<br>${SUITS[card.suit]}</div>
+    <div class="card-value" style="font-size:34px;">${label}</div>
+    <div class="card-suit" style="font-size:22px;">${SUITS[card.suit]}</div>
+  </div>`;
+}
+
+function reset() {
+  document.getElementById('result-area').style.display = 'none';
+  document.getElementById('setup-area').style.display = 'block';
+  document.getElementById('bet-input').value = '';
+  if (balance === 0) document.getElementById('broke-msg').style.display = 'block';
+  else document.getElementById('broke-msg').style.display = 'none';
+}
+
+init();
+</script>
+</body>
+</html>

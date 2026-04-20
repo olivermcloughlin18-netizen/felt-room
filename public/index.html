@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>The Felt Room — Login</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="auth-page">
+  <div class="auth-card">
+    <div class="auth-logo">♠ THE FELT ROOM ♠</div>
+    <div class="auth-tagline">Private casino for friends</div>
+
+    <div class="auth-tabs">
+      <div class="auth-tab active" onclick="switchTab('login')">Sign In</div>
+      <div class="auth-tab" onclick="switchTab('register')">Create Account</div>
+    </div>
+
+    <form class="auth-form" id="auth-form" onsubmit="submitAuth(event)">
+      <input type="text" id="username" placeholder="Username" autocomplete="username" required>
+      <input type="password" id="password" placeholder="Password" autocomplete="current-password" required>
+      <div class="auth-error" id="auth-error"></div>
+      <button type="submit" class="btn btn-gold" id="submit-btn">Sign In</button>
+    </form>
+  </div>
+</div>
+
+<script>
+let currentTab = 'login';
+
+function switchTab(tab) {
+  currentTab = tab;
+  document.querySelectorAll('.auth-tab').forEach((t, i) => {
+    t.classList.toggle('active', (i === 0) === (tab === 'login'));
+  });
+  document.getElementById('submit-btn').textContent = tab === 'login' ? 'Sign In' : 'Create Account';
+  document.getElementById('auth-error').textContent = '';
+  document.getElementById('password').autocomplete = tab === 'login' ? 'current-password' : 'new-password';
+}
+
+async function submitAuth(e) {
+  e.preventDefault();
+  const username = document.getElementById('username').value.trim();
+  const password = document.getElementById('password').value;
+  const btn = document.getElementById('submit-btn');
+  const errEl = document.getElementById('auth-error');
+  errEl.textContent = '';
+  btn.disabled = true;
+
+  try {
+    const res = await fetch(`/auth/${currentTab}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password }),
+    });
+    const data = await res.json();
+    if (data.error) {
+      errEl.textContent = data.error;
+    } else {
+      window.location.href = '/lobby.html';
+    }
+  } catch {
+    errEl.textContent = 'Connection error. Try again.';
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+// Redirect if already logged in
+fetch('/auth/me').then(r => r.json()).then(d => {
+  if (d.loggedIn) window.location.href = '/lobby.html';
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>The Felt Room — Lobby</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div class="topbar">
+  <a href="/lobby.html" class="topbar-logo">♠ THE FELT ROOM</a>
+  <span class="topbar-user" id="tb-user"></span>
+  <span class="topbar-chips" id="tb-chips">$0</span>
+  <div class="topbar-actions">
+    <button class="btn btn-outline btn-sm" onclick="openDonate()">Give Chips</button>
+    <button class="btn btn-outline btn-sm" onclick="window.location='/minigame.html'">Card Climber 🃏</button>
+    <button class="btn btn-outline btn-sm" onclick="logout()">Logout</button>
+  </div>
+</div>
+
+<div class="lobby-layout">
+  <div class="lobby-main">
+    <h2>Public Tables</h2>
+    <div class="create-btn-row">
+      <button class="btn btn-gold" onclick="openCreateModal('blackjack')">+ New Blackjack Table</button>
+      <button class="btn btn-gold" onclick="openCreateModal('poker')">+ New Poker Table</button>
+      <button class="btn btn-outline" onclick="openJoinPrivate()">Join Private Room</button>
+    </div>
+    <div class="tables-grid" id="tables-grid">
+      <div class="no-tables">No tables open. Create one!</div>
+    </div>
+
+    <h2>Leaderboard</h2>
+    <div id="leaderboard" class="leaderboard"></div>
+  </div>
+
+  <div class="sidebar">
+    <div class="sidebar-section">
+      <div class="sidebar-title">Online Players</div>
+      <div id="players-list"></div>
+    </div>
+    <div class="sidebar-section">
+      <div class="sidebar-title">Lobby Chat</div>
+      <div class="chat-messages" id="chat-messages" style="max-height:220px;overflow-y:auto;"></div>
+      <div class="chat-input-row">
+        <input class="chat-input" id="chat-input" placeholder="Message..." onkeydown="if(event.key==='Enter')sendChat()">
+        <button class="btn btn-gold btn-sm" onclick="sendChat()">→</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Create Table Modal -->
+<div class="modal-overlay hidden" id="create-modal">
+  <div class="modal">
+    <h3 id="create-modal-title">New Table</h3>
+    <div class="modal-form">
+      <div id="bj-fields">
+        <input type="number" id="min-bet" placeholder="Min Bet (default $25)" min="5" max="10000">
+      </div>
+      <div id="poker-fields" style="display:none">
+        <input type="number" id="min-buy" placeholder="Min Buy-in (default $500)" min="50" max="100000">
+        <input type="number" id="big-blind" placeholder="Big Blind (default $50)" min="2" max="1000">
+      </div>
+      <label style="display:flex;align-items:center;gap:8px;font-size:14px;cursor:pointer;">
+        <input type="checkbox" id="is-private" style="width:auto"> Private room (invite only)
+      </label>
+      <div class="modal-error" id="create-error"></div>
+      <div class="modal-actions">
+        <button class="btn btn-gold" onclick="createTable()">Create</button>
+        <button class="btn btn-outline" onclick="closeModal('create-modal')">Cancel</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Join Private Modal -->
+<div class="modal-overlay hidden" id="join-private-modal">
+  <div class="modal">
+    <h3>Join Private Room</h3>
+    <div class="modal-form">
+      <input type="text" id="invite-input" placeholder="6-character invite code" maxlength="6" style="text-transform:uppercase;letter-spacing:4px;">
+      <div class="modal-error" id="join-error"></div>
+      <div class="modal-actions">
+        <button class="btn btn-gold" onclick="joinByCode()">Join</button>
+        <button class="btn btn-outline" onclick="closeModal('join-private-modal')">Cancel</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Donate Chips Modal -->
+<div class="modal-overlay hidden" id="donate-modal">
+  <div class="modal">
+    <h3>Give Chips</h3>
+    <div class="modal-form">
+      <input type="text" id="donate-to" placeholder="Player username">
+      <input type="number" id="donate-amount" placeholder="Amount" min="1">
+      <div class="modal-error" id="donate-error"></div>
+      <div id="donate-confirm" class="hidden">
+        <div style="color:var(--gold);font-size:14px;margin-bottom:8px;" id="donate-confirm-text"></div>
+        <div class="modal-actions">
+          <button class="btn btn-gold" onclick="confirmDonate()">Confirm</button>
+          <button class="btn btn-outline" onclick="document.getElementById('donate-confirm').classList.add('hidden')">Cancel</button>
+        </div>
+      </div>
+      <div class="modal-actions" id="donate-actions">
+        <button class="btn btn-gold" onclick="initDonate()">Give</button>
+        <button class="btn btn-outline" onclick="closeModal('donate-modal')">Cancel</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="toast-container" id="toasts"></div>
+
+<script src="/socket.io/socket.io.js"></script>
+<script>
+let socket;
+let me = {};
+let pendingGameType = 'blackjack';
+
+async function init() {
+  const res = await fetch('/auth/me');
+  const data = await res.json();
+  if (!data.loggedIn) { window.location.href = '/'; return; }
+  me = data;
+  document.getElementById('tb-user').textContent = data.username;
+  document.getElementById('tb-chips').textContent = '$' + data.chips.toLocaleString();
+  loadLeaderboard();
+  connectSocket();
+}
+
+function connectSocket() {
+  socket = io();
+
+  socket.on('connect', () => socket.emit('lobby:join'));
+
+  socket.on('lobby:state', ({ tables }) => renderTables(tables));
+  socket.on('lobby:players', players => renderPlayers(players));
+
+  socket.on('chat:message', msg => appendChat(msg));
+
+  socket.on('chips:received', ({ from, amount, newBalance }) => {
+    me.chips = newBalance;
+    document.getElementById('tb-chips').textContent = '$' + newBalance.toLocaleString();
+    toast(`💰 ${from} sent you $${amount.toLocaleString()}!`);
+  });
+
+  socket.on('table:created', ({ tableId, inviteCode }) => {
+    if (inviteCode) {
+      toast(`Private room created! Code: ${inviteCode} (click to copy)`, true, () => {
+        navigator.clipboard.writeText(inviteCode);
+      });
+    }
+    joinTable(tableId, inviteCode);
+  });
+
+  socket.on('error', msg => toast('⚠ ' + msg));
+}
+
+function renderTables(tables) {
+  const grid = document.getElementById('tables-grid');
+  if (!tables.length) {
+    grid.innerHTML = '<div class="no-tables">No public tables open. Create one!</div>';
+    return;
+  }
+  grid.innerHTML = tables.map(t => `
+    <div class="table-card" onclick="joinTable('${t.id}')">
+      <div class="table-card-type">${t.gameType === 'blackjack' ? '🃏 Blackjack' : '♠ Texas Hold\'em'}</div>
+      <div style="font-size:15px;margin-bottom:4px;">${t.status === 'waiting' ? 'Waiting for players' : 'In progress'}</div>
+      <div class="table-card-players">${t.players}/${t.maxPlayers} players</div>
+      <div class="table-card-bet">Min: $${t.minBet}</div>
+    </div>
+  `).join('');
+}
+
+function renderPlayers(players) {
+  const list = document.getElementById('players-list');
+  if (!players.length) { list.innerHTML = '<div style="color:var(--text-dim);font-size:13px;">No one online</div>'; return; }
+  list.innerHTML = players.map(p => `
+    <div class="player-row">
+      <div>
+        <div>${p.username}</div>
+        <div class="player-location">${p.tableId ? '🎰 At table' : '🏠 Lobby'}</div>
+      </div>
+      <div class="player-chips">$${p.chips.toLocaleString()}</div>
+    </div>
+  `).join('');
+}
+
+function openCreateModal(gameType) {
+  pendingGameType = gameType;
+  document.getElementById('create-modal-title').textContent = gameType === 'blackjack' ? 'New Blackjack Table' : 'New Poker Table';
+  document.getElementById('bj-fields').style.display = gameType === 'blackjack' ? 'block' : 'none';
+  document.getElementById('poker-fields').style.display = gameType === 'poker' ? 'block' : 'none';
+  document.getElementById('create-error').textContent = '';
+  document.getElementById('create-modal').classList.remove('hidden');
+}
+
+function createTable() {
+  const isPrivate = document.getElementById('is-private').checked;
+  if (pendingGameType === 'blackjack') {
+    const minBet = parseInt(document.getElementById('min-bet').value) || 25;
+    socket.emit('table:create', { gameType: 'blackjack', minBet, isPrivate });
+  } else {
+    const minBuy = parseInt(document.getElementById('min-buy').value) || 500;
+    const bigBlind = parseInt(document.getElementById('big-blind').value) || 50;
+    socket.emit('table:create', { gameType: 'poker', minBuy, bigBlind, isPrivate });
+  }
+  closeModal('create-modal');
+}
+
+function joinTable(tableId, inviteCode) {
+  const page = pendingGameType === 'poker' || (tableId && [...document.querySelectorAll('.table-card')].some(c => c.onclick?.toString().includes(tableId))) ? null : null;
+  // Determine game type from table list or default
+  sessionStorage.setItem('tableId', tableId);
+  if (inviteCode) sessionStorage.setItem('inviteCode', inviteCode);
+  // We'll navigate to the right page after joining
+  socket.emit('table:join', { tableId, inviteCode });
+  socket.once('table:state', (state) => {
+    window.location.href = state.gameType === 'poker' ? '/poker.html' : '/blackjack.html';
+  });
+}
+
+function openJoinPrivate() {
+  document.getElementById('invite-input').value = '';
+  document.getElementById('join-error').textContent = '';
+  document.getElementById('join-private-modal').classList.remove('hidden');
+}
+
+function joinByCode() {
+  const code = document.getElementById('invite-input').value.trim().toUpperCase();
+  if (code.length !== 6) { document.getElementById('join-error').textContent = 'Enter 6-character code'; return; }
+  sessionStorage.setItem('inviteCode', code);
+  socket.emit('table:join', { inviteCode: code });
+  socket.once('table:state', (state) => {
+    window.location.href = state.gameType === 'poker' ? '/poker.html' : '/blackjack.html';
+  });
+  socket.once('error', msg => {
+    document.getElementById('join-error').textContent = msg;
+  });
+}
+
+function openDonate() {
+  document.getElementById('donate-to').value = '';
+  document.getElementById('donate-amount').value = '';
+  document.getElementById('donate-error').textContent = '';
+  document.getElementById('donate-confirm').classList.add('hidden');
+  document.getElementById('donate-actions').style.display = 'flex';
+  document.getElementById('donate-modal').classList.remove('hidden');
+}
+
+function initDonate() {
+  const to = document.getElementById('donate-to').value.trim();
+  const amount = parseInt(document.getElementById('donate-amount').value);
+  if (!to || !amount || amount <= 0) { document.getElementById('donate-error').textContent = 'Fill in recipient and amount'; return; }
+  if (amount > me.chips) { document.getElementById('donate-error').textContent = 'Not enough chips'; return; }
+  document.getElementById('donate-confirm-text').textContent = `Send $${amount.toLocaleString()} to ${to}?`;
+  document.getElementById('donate-confirm').classList.remove('hidden');
+  document.getElementById('donate-actions').style.display = 'none';
+  document.getElementById('donate-error').textContent = '';
+}
+
+async function confirmDonate() {
+  const to = document.getElementById('donate-to').value.trim();
+  const amount = parseInt(document.getElementById('donate-amount').value);
+  const res = await fetch('/api/donate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ toUsername: to, amount }),
+  });
+  const data = await res.json();
+  if (data.error) {
+    document.getElementById('donate-error').textContent = data.error;
+    document.getElementById('donate-confirm').classList.add('hidden');
+    document.getElementById('donate-actions').style.display = 'flex';
+    return;
+  }
+  me.chips = data.newBalance;
+  document.getElementById('tb-chips').textContent = '$' + data.newBalance.toLocaleString();
+  closeModal('donate-modal');
+  toast(`Sent $${amount.toLocaleString()} to ${to}!`);
+}
+
+async function loadLeaderboard() {
+  const res = await fetch('/api/leaderboard');
+  const users = await res.json();
+  document.getElementById('leaderboard').innerHTML = users.slice(0, 10).map((u, i) => `
+    <div class="lb-row">
+      <div class="lb-rank ${i === 0 ? 'gold' : ''}">${i + 1}</div>
+      <div class="lb-name">${u.username}</div>
+      <div class="lb-chips">$${u.chips.toLocaleString()}</div>
+    </div>
+  `).join('');
+}
+
+function appendChat(msg) {
+  const el = document.getElementById('chat-messages');
+  const div = document.createElement('div');
+  div.className = 'chat-msg' + (msg.system ? ' system' : '');
+  div.innerHTML = msg.system ? msg.message : `<span class="chat-name">${msg.username}:</span> <span class="chat-text">${msg.message}</span>`;
+  el.appendChild(div);
+  el.scrollTop = el.scrollHeight;
+}
+
+function sendChat() {
+  const input = document.getElementById('chat-input');
+  const msg = input.value.trim();
+  if (!msg) return;
+  socket.emit('chat:send', { message: msg });
+  input.value = '';
+}
+
+function closeModal(id) { document.getElementById(id).classList.add('hidden'); }
+
+function toast(msg, clickable = false, onClick = null) {
+  const el = document.createElement('div');
+  el.className = 'toast';
+  el.textContent = msg;
+  if (clickable) { el.style.cursor = 'pointer'; el.onclick = onClick; }
+  document.getElementById('toasts').appendChild(el);
+  setTimeout(() => el.remove(), 4000);
+}
+
+async function logout() {
+  await fetch('/auth/logout', { method: 'POST' });
+  window.location.href = '/';
+}
+
+init();
+</script>
+</body>
+</html>

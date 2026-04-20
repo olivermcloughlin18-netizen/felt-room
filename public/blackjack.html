@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>The Felt Room — Blackjack</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div class="topbar">
+  <a href="/lobby.html" class="topbar-logo">♠ THE FELT ROOM</a>
+  <span class="topbar-user" id="tb-user"></span>
+  <span class="topbar-chips" id="tb-chips">$0</span>
+  <div class="topbar-actions">
+    <span id="invite-display" style="display:none">
+      Code: <span class="invite-code" id="invite-code" title="Click to copy" onclick="copyCode()"></span>
+    </span>
+    <button class="btn btn-outline btn-sm" onclick="leaveTable()">Leave Table</button>
+  </div>
+</div>
+
+<div class="game-layout">
+  <div class="game-area">
+    <div id="status-bar" style="color:var(--gold);font-size:14px;letter-spacing:1px;text-align:center;"></div>
+
+    <!-- Dealer -->
+    <div class="dealer-area">
+      <div class="dealer-label">Dealer</div>
+      <div class="cards-row" id="dealer-cards"></div>
+      <div class="dealer-value" id="dealer-value"></div>
+    </div>
+
+    <!-- Players -->
+    <div class="players-row" id="players-row"></div>
+
+    <!-- Action Bar -->
+    <div class="action-bar" id="action-bar">
+      <div id="betting-ui" style="display:none;align-items:center;gap:10px;flex-wrap:wrap;">
+        <div class="chips-quick">
+          <div class="chip chip-25"  onclick="addChip(25)">$25</div>
+          <div class="chip chip-100" onclick="addChip(100)">$100</div>
+          <div class="chip chip-500" onclick="addChip(500)">$500</div>
+          <div class="chip chip-1000" onclick="addChip(1000)">$1k</div>
+        </div>
+        <input class="bet-input" id="bet-input" type="number" min="0" placeholder="Bet" value="0">
+        <button class="btn btn-gold" onclick="placeBet()">Place Bet</button>
+        <button class="btn btn-outline btn-sm" onclick="clearBet()">Clear</button>
+      </div>
+
+      <div id="playing-ui" style="display:none;gap:10px;">
+        <button class="btn btn-gold" id="btn-hit"    onclick="doAction('hit')">Hit</button>
+        <button class="btn btn-outline" id="btn-stand" onclick="doAction('stand')">Stand</button>
+        <button class="btn btn-outline" id="btn-double" onclick="doAction('double')">Double Down</button>
+      </div>
+
+      <div id="waiting-ui" style="color:var(--text-dim);font-size:14px;">Waiting for round...</div>
+
+      <div id="start-ui" style="display:none;">
+        <button class="btn btn-gold" onclick="startBetting()">Start Betting Round</button>
+      </div>
+
+      <div id="result-ui" style="display:none;">
+        <button class="btn btn-gold" onclick="startBetting()">Next Round</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Sidebar -->
+  <div class="game-sidebar">
+    <div class="chat-box">
+      <div class="chat-title">Table Chat</div>
+      <div class="chat-messages" id="chat-messages"></div>
+      <div class="chat-input-row">
+        <input class="chat-input" id="chat-input" placeholder="Message..." onkeydown="if(event.key==='Enter')sendChat()">
+        <button class="btn btn-gold btn-sm" onclick="sendChat()">→</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="toast-container" id="toasts"></div>
+
+<script src="/socket.io/socket.io.js"></script>
+<script>
+let socket;
+let me = {};
+let state = null;
+let mySocketId = null;
+
+const SUITS = { hearts: '♥', diamonds: '♦', clubs: '♣', spades: '♠' };
+const RED = ['hearts', 'diamonds'];
+
+async function init() {
+  const res = await fetch('/auth/me');
+  const data = await res.json();
+  if (!data.loggedIn) { window.location.href = '/'; return; }
+  me = data;
+  document.getElementById('tb-user').textContent = data.username;
+  document.getElementById('tb-chips').textContent = '$' + data.chips.toLocaleString();
+  connectSocket();
+}
+
+function connectSocket() {
+  socket = io();
+  mySocketId = null;
+
+  socket.on('connect', () => {
+    mySocketId = socket.id;
+    const tableId = sessionStorage.getItem('tableId');
+    const inviteCode = sessionStorage.getItem('inviteCode');
+    if (tableId) {
+      socket.emit('table:join', { tableId, inviteCode });
+    }
+  });
+
+  socket.on('table:state', (s) => {
+    state = s;
+    render(s);
+  });
+
+  socket.on('chat:message', msg => appendChat(msg));
+  socket.on('error', msg => toast('⚠ ' + msg));
+
+  socket.on('chips:received', ({ from, amount, newBalance }) => {
+    me.chips = newBalance;
+    document.getElementById('tb-chips').textContent = '$' + newBalance.toLocaleString();
+    toast(`💰 ${from} sent you $${amount.toLocaleString()}!`);
+  });
+}
+
+function render(s) {
+  if (!s) return;
+  const myPlayer = s.players.find(p => p.socketId === mySocketId);
+
+  // Update chips
+  if (myPlayer) {
+    document.getElementById('tb-chips').textContent = '$' + myPlayer.chips.toLocaleString();
+  }
+
+  // Invite code
+  if (s.inviteCode) {
+    document.getElementById('invite-display').style.display = 'inline';
+    document.getElementById('invite-code').textContent = s.inviteCode;
+  }
+
+  // Status
+  const statusMap = { waiting: 'Waiting for players...', betting: 'Place your bets!', playing: 'Game in progress', resolving: 'Round over' };
+  document.getElementById('status-bar').textContent = statusMap[s.status] || '';
+
+  // Dealer
+  renderCards('dealer-cards', s.dealer.cards);
+  document.getElementById('dealer-value').textContent = s.dealer.value ? `Value: ${s.dealer.value}` : '';
+
+  // Players
+  renderPlayers(s.players);
+
+  // Action bar
+  renderActionBar(s, myPlayer);
+}
+
+function renderCards(containerId, cards) {
+  const el = document.getElementById(containerId);
+  el.innerHTML = cards.map(card => {
+    if (card.hidden) return `<div class="card-face hidden"></div>`;
+    const isRed = RED.includes(card.suit);
+    const label = card.value === 14 ? 'A' : card.value === 13 ? 'K' : card.value === 12 ? 'Q' : card.value === 11 ? 'J' : card.value;
+    return `<div class="card-face ${isRed ? 'red' : 'black'}">
+      <div class="card-rank-corner">${label}<br>${SUITS[card.suit]}</div>
+      <div class="card-value">${label}</div>
+      <div class="card-suit">${SUITS[card.suit]}</div>
+    </div>`;
+  }).join('');
+}
+
+function renderPlayers(players) {
+  const row = document.getElementById('players-row');
+  row.innerHTML = players.map(p => {
+    const resultClass = p.result ? `result-${p.result}` : '';
+    const resultText = p.result ? { win: '✓ Win', lose: '✗ Lose', push: '= Push', blackjack: '★ Blackjack!' }[p.result] : '';
+    const seatClass = p.isCurrentPlayer ? 'active-turn' : p.status === 'bust' ? 'bust' : p.result === 'win' || p.result === 'blackjack' ? 'win' : p.result === 'push' ? 'push' : '';
+    const cardsHtml = (p.socketId === mySocketId ? p.cards : p.visibleCards || p.cards).map(card => {
+      if (card.hidden) return `<div class="card-face hidden" style="width:40px;height:56px;font-size:12px;"></div>`;
+      const isRed = RED.includes(card.suit);
+      const label = card.value === 14 ? 'A' : card.value === 13 ? 'K' : card.value === 12 ? 'Q' : card.value === 11 ? 'J' : card.value;
+      return `<div class="card-face ${isRed ? 'red' : 'black'}" style="width:40px;height:56px;font-size:12px;">
+        <div style="font-size:14px;font-weight:bold;">${label}</div>
+        <div style="font-size:10px;">${SUITS[card.suit]}</div>
+      </div>`;
+    }).join('');
+
+    return `<div class="player-seat ${seatClass}">
+      <div class="player-seat-name">${p.username}${p.isCurrentPlayer ? ' ●' : ''}</div>
+      <div class="player-seat-chips">$${p.chips.toLocaleString()}</div>
+      ${p.bet > 0 ? `<div class="player-seat-bet">Bet: $${p.bet}</div>` : ''}
+      <div class="cards-row" style="justify-content:center;gap:4px;margin-top:6px;">${cardsHtml}</div>
+      ${p.value && p.cards.length > 0 ? `<div style="font-size:11px;color:var(--text-dim);margin-top:4px;">${p.value}</div>` : ''}
+      ${resultText ? `<div class="player-seat-result ${resultClass}">${resultText}</div>` : ''}
+    </div>`;
+  }).join('');
+}
+
+function renderActionBar(s, myPlayer) {
+  hide('betting-ui'); hide('playing-ui'); hide('waiting-ui'); hide('start-ui'); hide('result-ui');
+
+  if (s.status === 'waiting') {
+    show('start-ui');
+  } else if (s.status === 'betting') {
+    if (myPlayer && myPlayer.status === 'waiting') {
+      show('betting-ui');
+    } else {
+      document.getElementById('waiting-ui').style.display = 'block';
+      document.getElementById('waiting-ui').textContent = myPlayer?.status === 'betting' ? 'Bet placed! Waiting for others...' : 'Waiting for betting...';
+    }
+  } else if (s.status === 'playing') {
+    if (myPlayer?.isCurrentPlayer && myPlayer.status === 'acting') {
+      show('playing-ui');
+      document.getElementById('btn-double').disabled = myPlayer.cards.length !== 2 || myPlayer.chips < myPlayer.bet;
+    } else {
+      document.getElementById('waiting-ui').style.display = 'block';
+      document.getElementById('waiting-ui').textContent = myPlayer?.status === 'stand' ? 'You stood. Waiting...' : myPlayer?.status === 'bust' ? 'Bust! Waiting...' : 'Waiting for your turn...';
+    }
+  } else if (s.status === 'resolving') {
+    show('result-ui');
+  }
+}
+
+function hide(id) { document.getElementById(id).style.display = 'none'; }
+function show(id) { document.getElementById(id).style.display = 'flex'; }
+
+function addChip(amount) {
+  const input = document.getElementById('bet-input');
+  input.value = (parseInt(input.value) || 0) + amount;
+}
+function clearBet() { document.getElementById('bet-input').value = 0; }
+
+function placeBet() {
+  const amount = parseInt(document.getElementById('bet-input').value);
+  if (!amount || amount <= 0) return;
+  socket.emit('bj:bet', { amount });
+}
+
+function doAction(action) {
+  socket.emit(`bj:${action}`);
+}
+
+function startBetting() {
+  socket.emit('bj:startBetting');
+}
+
+function copyCode() {
+  const code = document.getElementById('invite-code').textContent;
+  navigator.clipboard.writeText(code);
+  toast('Invite code copied!');
+}
+
+function appendChat(msg) {
+  const el = document.getElementById('chat-messages');
+  const div = document.createElement('div');
+  div.className = 'chat-msg' + (msg.system ? ' system' : '');
+  div.innerHTML = msg.system ? msg.message : `<span class="chat-name">${msg.username}:</span> <span class="chat-text">${msg.message}</span>`;
+  el.appendChild(div);
+  el.scrollTop = el.scrollHeight;
+}
+
+function sendChat() {
+  const input = document.getElementById('chat-input');
+  const msg = input.value.trim();
+  if (!msg) return;
+  socket.emit('chat:send', { message: msg });
+  input.value = '';
+}
+
+function leaveTable() {
+  socket.emit('table:leave');
+  sessionStorage.removeItem('tableId');
+  sessionStorage.removeItem('inviteCode');
+  window.location.href = '/lobby.html';
+}
+
+function toast(msg) {
+  const el = document.createElement('div');
+  el.className = 'toast';
+  el.textContent = msg;
+  document.getElementById('toasts').appendChild(el);
+  setTimeout(() => el.remove(), 4000);
+}
+
+init();
+</script>
+</body>
+</html>
